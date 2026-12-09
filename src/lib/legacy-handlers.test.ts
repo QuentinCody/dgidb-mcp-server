@@ -1,4 +1,6 @@
+import {LICENSE_PROFILE_META_KEY} from "@bio-mcp/shared";
 import {afterEach, expect, it, vi} from "vitest";
+import {TYPENAME_KEY} from "./commercial-profile";
 import {graphqlHandler, sqlHandler} from "./legacy-handlers";
 import {datasetRegistry} from "./datasets";
 import {toolResponse} from "./tool-response";
@@ -72,7 +74,52 @@ it("returns legacy SQL content plus structured success and preserves quality-ana
   const {namespace, calls} = stagingFixture();
   const result = await sqlHandler({data_access_id: "old-uuid", sql: "SELECT 1", params: [], include_quality_analysis: true}, {DGIDB_DATA_DO: namespace});
   expect(result).toMatchObject({isError: false, content: expect.any(Array), structuredContent: {success: true, data: {results: [{id: 1}], quality_analysis_note: expect.any(String)}}});
-  expect(calls).toEqual([{id: "old-uuid", path: "/query-enhanced", body: {sql: "SELECT 1"}}]);
+  expect(calls).toEqual([
+    {id: "old-uuid", path: "/schema", body: undefined},
+    {id: "old-uuid", path: "/query-enhanced", body: {sql: "SELECT 1"}},
+  ]);
+});
+
+it("rejects unknown or empty data_access_id on dgidb_query_sql before running SQL (BUG-MCP-5)", async () => {
+  const calls: Array<{id: string; path: string}> = [];
+  const emptyNs = {
+    idFromName: (id: string) => id,
+    get: (id: string) => ({
+      fetch: async (input: Request | string, init?: RequestInit) => {
+        const req = typeof input === "string" ? new Request(input, init) : input;
+        const path = new URL(req.url).pathname;
+        calls.push({id, path});
+        if (path === "/schema") return json({success: true, schema: {tables: {}}});
+        return json({success: true, results: [{1: 1}], row_count: 1});
+      },
+    }),
+  } as unknown as DurableObjectNamespace;
+
+  const result = await sqlHandler({data_access_id: "unknown-dai-999", sql: "SELECT 1"}, {DGIDB_DATA_DO: emptyNs});
+  expect(result).toMatchObject({
+    isError: true,
+    structuredContent: {
+      success: false,
+      error: {code: "EXECUTION_FAILED", message: expect.stringContaining("Unknown or empty data_access_id")},
+    },
+  });
+  expect(calls).toEqual([{id: "unknown-dai-999", path: "/schema"}]);
+});
+
+it("does not treat commercial _license_filter metadata as partial data or stamp citation on zero-data GraphQL errors (BUG-MCP-2)", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => json({
+    data: {[TYPENAME_KEY]: "Query", interactions: null},
+    errors: [{message: "Internal error resolving interactions", path: ["interactions"]}],
+  })));
+  const result = await graphqlHandler(
+    {query: "{ interactions { nodes { id } } }"},
+    {},
+    {_meta: {[LICENSE_PROFILE_META_KEY]: "commercial"}},
+  );
+  expect(result.isError).toBe(true);
+  expect(result.structuredContent.success).toBe(false);
+  expect(result.structuredContent.partial).toBe(false);
+  expect(result.structuredContent._meta).toEqual({});
 });
 
 it("stages large SQL results losslessly with the original result flags", async () => {

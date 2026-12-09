@@ -47,23 +47,24 @@ const DEFAULT_CACHE_TTL = 300;
 
 // ── Per-source rate limiter ──────────────────────────────────────────────
 
-const lastRequestTime = new Map<string, number>();
+const nextSlotTime = new Map<string, number>();
 
 /**
  * Wait until the minimum interval has elapsed for a given rate-limit key.
- * Uses a simple timestamp map — sufficient for single-isolate Workers.
+ * Reserves the caller's slot synchronously before awaiting so concurrent
+ * callers serialize cleanly instead of collapsing into a simultaneous burst.
  */
 async function waitForRateLimit(
 	key: string,
 	minIntervalMs: number,
 ): Promise<void> {
 	const now = Date.now();
-	const last = lastRequestTime.get(key) ?? 0;
-	const elapsed = now - last;
-	if (elapsed < minIntervalMs) {
-		await new Promise((r) => setTimeout(r, minIntervalMs - elapsed));
+	const scheduled = Math.max(now, nextSlotTime.get(key) ?? 0);
+	nextSlotTime.set(key, scheduled + Math.max(0, minIntervalMs));
+	const delayMs = scheduled - now;
+	if (delayMs > 0) {
+		await new Promise((r) => setTimeout(r, delayMs));
 	}
-	lastRequestTime.set(key, Date.now());
 }
 
 // ── Registered policies (servers call registerRateLimitPolicy at startup) ─
@@ -83,7 +84,7 @@ export function registerRateLimitPolicy(policy: RateLimitPolicy): void {
  */
 export function resetRateLimitState(): void {
 	policies.clear();
-	lastRequestTime.clear();
+	nextSlotTime.clear();
 }
 
 // ── Worker-side cache helpers ────────────────────────────────────────────
@@ -189,7 +190,16 @@ export async function restFetch(
 	}
 
 	// ── Cache lookup (GET-only, when cache options provided) ──────────
-	const useCache = cacheOpts && method === "GET" && !cacheOpts.bypass;
+	// Never share URL-only Worker cache entries when caller passes auth headers.
+	const hasSensitiveHeader = Object.keys(headers).some((k) => {
+		const lower = k.toLowerCase();
+		return lower === "authorization" || lower === "x-api-key" || lower === "cookie";
+	});
+	const useCache =
+		Boolean(cacheOpts) &&
+		method === "GET" &&
+		!cacheOpts?.bypass &&
+		!hasSensitiveHeader;
 	if (useCache) {
 		const cached = await getCached(url);
 		if (cached) return cached;
@@ -268,7 +278,7 @@ export async function restFetch(
 			}
 
 			// ── Cache store (only on 2xx GET responses) ──────────────
-			if (useCache && response.ok) {
+			if (useCache && cacheOpts && response.ok) {
 				const ttl = cacheOpts.ttl ?? DEFAULT_CACHE_TTL;
 				await putCached(url, response.clone(), ttl);
 			}

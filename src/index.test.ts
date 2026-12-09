@@ -103,3 +103,34 @@ it("refuses unauthenticated dataset listing and deletion", async () => {
   expect((await del(locked, {authorization: "Bearer fixture-admin-x"})).status).toBe(403);
   expect(deleted).toEqual([]); expect(datasetRegistry.has("victim")).toBe(true);
 });
+
+it("rejects trailing path segments and prevents concurrent double-delete on DELETE /datasets/:id (BUG-MCP-4)", async () => {
+  const deleteCalls: string[] = [];
+  const ns = namespace(async (request, id) => {
+    if (new URL(request.url).pathname === "/delete") {
+      await new Promise((r) => setTimeout(r, 20));
+      deleteCalls.push(id);
+    }
+    return json({success: true});
+  });
+  const env = {DGIDB_DATA_DO: ns, MCP_OBJECT: ns, ADMIN_TOKEN: "fixture-admin"} as unknown as Env;
+  const ctx = {} as ExecutionContext;
+  const headers = {authorization: "Bearer fixture-admin"};
+
+  // Trailing path segment must be rejected with 404 without deleting ds-path-1.
+  datasetRegistry.set("ds-path-1", {created: "fixture"});
+  const extraResp = await worker.fetch(new Request("https://fixture/datasets/ds-path-1/extra", {method: "DELETE", headers}), env, ctx);
+  expect(extraResp.status).toBe(404);
+  expect(datasetRegistry.has("ds-path-1")).toBe(true);
+  expect(deleteCalls).toHaveLength(0);
+
+  // Concurrent DELETE on the same dataset must only delete once.
+  datasetRegistry.set("ds-race-1", {created: "fixture"});
+  const [r1, r2] = await Promise.all([
+    worker.fetch(new Request("https://fixture/datasets/ds-race-1", {method: "DELETE", headers}), env, ctx),
+    worker.fetch(new Request("https://fixture/datasets/ds-race-1", {method: "DELETE", headers}), env, ctx),
+  ]);
+  expect([r1.status, r2.status].sort()).toEqual([200, 404]);
+  expect(deleteCalls).toHaveLength(1);
+  expect(datasetRegistry.has("ds-race-1")).toBe(false);
+});

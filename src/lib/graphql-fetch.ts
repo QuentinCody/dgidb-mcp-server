@@ -2,7 +2,7 @@ import type {GraphqlFetchFn} from "@bio-mcp/shared/codemode/graphql-introspectio
 import {commercialDgidbFetch} from "./commercial-profile";
 
 async function readEnvelope(response: Response): Promise<Record<string, unknown>> {
-  if ((response.status >= 300 && response.status < 400) || !response.headers.get("content-type")?.includes("json") || !response.body) {
+  if ((response.status >= 300 && response.status < 400) || !response.headers.get("content-type")?.toLowerCase().includes("json") || !response.body) {
     void response.body?.cancel().catch(() => {}); // Cleanup must not delay a failed request.
     throw new Error(`DGIdb invalid JSON response (HTTP ${response.status})`);
   }

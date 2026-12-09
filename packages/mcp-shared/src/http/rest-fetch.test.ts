@@ -176,6 +176,44 @@ describe("restFetch", () => {
 		});
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
+
+	it("spaces concurrent callers across minIntervalMs slots instead of collapsing into a 0ms burst (LH-1)", async () => {
+		const minIntervalMs = 40;
+		registerRateLimitPolicy({ key: "ncbi", minIntervalMs });
+		const dispatchTimes: number[] = [];
+		let t0 = 0;
+		fetchMock.mockImplementation(async () => {
+			dispatchTimes.push(Date.now() - t0);
+			return mkRes(200);
+		});
+
+		// Warm up 1 call so the limiter has an active reservation
+		t0 = Date.now();
+		await restFetch("https://api.test", "/warm", undefined, {
+			rateLimitKey: "ncbi",
+		});
+		dispatchTimes.length = 0;
+
+		// Launch 5 concurrent calls — they must space out across 4 intervals
+		t0 = Date.now();
+		await Promise.all(
+			Array.from({ length: 5 }, (_, i) =>
+				restFetch("https://api.test", `/gene/${i}`, undefined, {
+					rateLimitKey: "ncbi",
+				}),
+			),
+		);
+
+		expect(dispatchTimes).toHaveLength(5);
+		const spreadMs = Math.max(...dispatchTimes) - Math.min(...dispatchTimes);
+		// 5 callers spaced by 40ms each span at least ~160ms (allow minor timer jitter)
+		expect(spreadMs).toBeGreaterThanOrEqual(minIntervalMs * 3.5);
+		for (let i = 1; i < dispatchTimes.length; i++) {
+			expect(dispatchTimes[i] - dispatchTimes[i - 1]).toBeGreaterThanOrEqual(
+				minIntervalMs - 15,
+			);
+		}
+	});
 });
 
 /**

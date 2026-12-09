@@ -34,3 +34,8 @@ it.each(["fetch", "body"])("applies a deadline to a stalled %s", async stalled =
   await vi.advanceTimersByTimeAsync(30000); await result;
   expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
 });
+it("accepts mixed/uppercase Content-Type JSON media types (BUG-MCP-6)", async () => {
+  const body = {data: {serviceInfo: {version: "5.0"}}};
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(body), {status: 200, headers: {"Content-Type": "application/JSON; charset=utf-8"}})));
+  expect(await fetchDgidb("{ serviceInfo { version } }")).toEqual(body);
+});

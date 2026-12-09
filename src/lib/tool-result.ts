@@ -1,4 +1,6 @@
+import { isPrivateStagingBinding } from "@bio-mcp/shared/mcp";
 import { shouldStage, stageToDoAndRespond } from "@bio-mcp/shared/staging/utils";
+import { datasetRegistry } from "./datasets";
 
 type Result = { [key: string]: unknown; content: Array<{type: "text"; text: string}>;
   structuredContent: Record<string, unknown>; isError?: boolean };
@@ -19,6 +21,13 @@ export async function dgidbResponse(work: () => Promise<Omit<Result, "structured
     const structuredContent = {success: !failed, staged: true, data: undefined,
       data_access_id: staged.dataAccessId, _staging: staged._staging, _meta: result.structuredContent._meta};
     if (bytes(structuredContent) > 100000) throw new Error("Staging metadata exceeds transport limit");
+    if (!isPrivateStagingBinding(env.DGIDB_DATA_DO as object)) {
+      datasetRegistry.set(staged.dataAccessId, {
+        created: new Date().toISOString(),
+        table_count: staged.tablesCreated?.length,
+        total_rows: staged.totalRows,
+      });
+    }
     return {content: [{type: "text", text: "Response staged. Use dgidb_query_data; payloads retains the complete original response."}],
       structuredContent, ...(failed ? {isError: true} : {})};
   } catch {

@@ -415,3 +415,71 @@ describe("the tools carry the profile to the rule", () => {
 		expect(result).toEqual(untyped(geneInteractions([atezolizumab, dasatinib]).data));
 	});
 });
+
+describe("aliased sourceNames / sourceDbNames cannot bypass commercial filtering (BUG-MCP-1)", () => {
+	it("refuses queries that alias sourceNames or sourceDbNames to another key", async () => {
+		const aliasedCategory = `{
+			genes(names: ["BRAF"]) {
+				nodes {
+					name
+					geneCategoriesWithSources { name sourceNames leakedSources: sourceNames }
+				}
+			}
+		}`;
+		const aliasedCategoryResult = `{
+			categories(categoryName: ["CLINICALLY ACTIONABLE"]) {
+				nodes {
+					genes { nodes { name sourceDbNames leakedDbNames: sourceDbNames } }
+				}
+			}
+		}`;
+
+		for (const query of [aliasedCategory, aliasedCategoryResult]) {
+			const { fetch } = stubUpstream(() => ({ data: {} }));
+			const result = await fetchDgidb(query, undefined, COMMERCIAL);
+			expect(fetch).not.toHaveBeenCalled();
+			expect(result.data).toBeUndefined();
+			expect(result.errors?.[0].message).toMatch(/^NOT_LICENSED_FOR_COMMERCIAL_USE: /);
+		}
+	});
+
+	it("also strips withheld sources from any extra string-array keys on CategoryWithSources / GeneCategoryResult", () => {
+		const filtered = filterCommercialData({
+			[T]: "Query",
+			genes: {
+				[T]: "GeneConnection",
+				nodes: [{
+					[T]: "Gene",
+					name: "BRAF",
+					geneCategoriesWithSources: [{
+						[T]: "CategoryWithSources",
+						name: "CLINICALLY ACTIONABLE",
+						sourceNames: ["CIViC", "Tempus", "FoundationOneGenes", "Oncomine"],
+						leakedSources: ["CIViC", "Tempus", "FoundationOneGenes", "Oncomine"],
+					}],
+				}],
+			},
+			categories: {
+				[T]: "GeneClaimCategoryConnection",
+				nodes: [{
+					[T]: "GeneClaimCategory",
+					genes: {
+						[T]: "GeneCategoryResultConnection",
+						nodes: [{
+							[T]: "GeneCategoryResult",
+							name: "BRAF",
+							sourceDbNames: ["CIViC", "DrugBank"],
+							leakedDbNames: ["CIViC", "DrugBank"],
+						}],
+					},
+				}],
+			},
+		});
+		const cat = (filtered.genes as { nodes: Array<{ geneCategoriesWithSources: Array<Record<string, unknown>> }> }).nodes[0].geneCategoriesWithSources[0];
+		const gcr = (filtered.categories as { nodes: Array<{ genes: { nodes: Array<Record<string, unknown>> } }> }).nodes[0].genes.nodes[0];
+		expect(cat.sourceNames).toEqual(["CIViC"]);
+		expect(cat.leakedSources).toEqual(["CIViC"]);
+		expect(gcr.sourceDbNames).toEqual(["CIViC"]);
+		expect(gcr.leakedDbNames).toEqual(["CIViC"]);
+	});
+});

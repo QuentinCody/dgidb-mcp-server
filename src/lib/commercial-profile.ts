@@ -92,6 +92,8 @@ export const TYPENAME_KEY = "dgidbLicenseFilterTypename";
 export const SOURCE_ARGUMENTS: ReadonlySet<string> = new Set(["sources", "sourceName", "sourceNames", "sourceDbName", "sourceDbNames"]);
 /** Response keys that the rule reads. An alias with one of these names must select the same field. */
 const GUARDED_KEYS = new Set(["source", "sources", "sourceDbName", "sourceNames", "sourceDbNames", "__typename"]);
+/** Scalar source-name list fields that cannot be aliased to a different response key. */
+const SOURCE_NAME_LIST_FIELDS = new Set(["sourceNames", "sourceDbNames"]);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	value !== null && typeof value === "object" && !Array.isArray(value);
@@ -207,7 +209,12 @@ interface QueryPlan {
 function readAlias(tokens: Token[], index: number, plan: QueryPlan): void {
 	const alias = tokens[index].text;
 	const field = tokens[index + 2]?.text;
-	if (tokens[index + 1]?.text === ":" && tokens[index + 2]?.kind === "name" && GUARDED_KEYS.has(alias) && alias !== field) {
+	if (
+		tokens[index + 1]?.text === ":" &&
+		tokens[index + 2]?.kind === "name" &&
+		alias !== field &&
+		(GUARDED_KEYS.has(alias) || (field !== undefined && SOURCE_NAME_LIST_FIELDS.has(field)))
+	) {
 		plan.aliasProblems.push(`${alias}: ${field}`);
 	}
 }
@@ -277,7 +284,7 @@ export function commercialQueryRefusal(plan: QueryPlan): Envelope | undefined {
 	if (plan.aliasProblems.length > 0) {
 		return commercialRefusalEnvelope(
 			`A DGIdb query with the response key ${plan.aliasProblems.map((alias) => JSON.stringify(alias)).join(", ")}`,
-			`the rule reads the source of each record from these keys. Do not use ${TYPENAME_KEY}, and do not give the names ${[...GUARDED_KEYS].join(", ")} to another field`,
+			`the rule reads the source of each record from these keys. Do not use ${TYPENAME_KEY}, do not give the names ${[...GUARDED_KEYS].join(", ")} to another field, and do not alias ${[...SOURCE_NAME_LIST_FIELDS].join(", ")}`,
 		);
 	}
 	return undefined;
@@ -400,7 +407,19 @@ function walkFields(record: Record<string, unknown>, context: boolean, tally: Ta
 /** Remove the source names that are not permitted from the name list of a record. */
 function filterNameList(type: string, record: Record<string, unknown>, tally: Tally): { seen: boolean; evidence: boolean } {
 	const field = SOURCE_NAME_LISTS[type];
-	const names = field ? record[field] : undefined;
+	if (!field) return { seen: false, evidence: false };
+	// Defense-in-depth: also filter any unexpected aliased string-array fields on
+	// CategoryWithSources / GeneCategoryResult so withheld source names never leak
+	// even if filterCommercialData is called directly without planCommercialQuery.
+	for (const [key, value] of Object.entries(record)) {
+		if (key === field || !Array.isArray(value) || value.length === 0) continue;
+		if (value.every((item) => typeof item === "string")) {
+			const keptAlias = value.filter(isPermittedSource);
+			if (keptAlias.length < value.length) count(tally.removed, "(source name)", value.length - keptAlias.length);
+			record[key] = keptAlias;
+		}
+	}
+	const names = record[field];
 	if (!Array.isArray(names) || names.length === 0) return { seen: false, evidence: false };
 	const kept = names.filter(isPermittedSource);
 	if (kept.length < names.length) count(tally.removed, "(source name)", names.length - kept.length);

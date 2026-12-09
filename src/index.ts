@@ -8,6 +8,13 @@ import {registerGetSchema, registerQueryData} from "./tools/data.js";
 import {datasetRegistry, type DgidbEnv} from "./lib/datasets.js";
 
 const API_CONFIG = {name: "DGIdbExplorer", version: "0.1.0"};
+const deletingDatasets = new Set<string>();
+
+function parseDatasetDeleteId(pathname: string): string | null {
+	const segments = pathname.split("/");
+	if (segments.length !== 3 || segments[1] !== "datasets" || !segments[2]) return null;
+	return segments[2];
+}
 
 function adminJson(body: unknown, status: number): Response {
 	return new Response(JSON.stringify(body), {status, headers: {"Content-Type": "application/json"}});
@@ -89,29 +96,35 @@ export default {
 		}
 
 		if (url.pathname.startsWith("/datasets/") && request.method === "DELETE") {
-			const id = url.pathname.split("/")[2];
-			if (!id || !datasetRegistry.has(id)) {
-				return new Response(JSON.stringify({ error: "Dataset not found" }), {
-					status: 404,
-					headers: { "Content-Type": "application/json" }
-				});
+			const id = parseDatasetDeleteId(url.pathname);
+			if (!id) {
+				return adminJson({ error: "Dataset not found" }, 404);
 			}
-
-			const namespace = publicStagingNamespace(env.DGIDB_DATA_DO);
-			const stub = namespace.getByName(id);
-			const resp = await stub.fetch("http://do/delete", { method: "DELETE" });
-			if (resp.ok) {
-				datasetRegistry.delete(id);
-				return new Response(JSON.stringify({ success: true }), {
-					headers: { "Content-Type": "application/json" }
-				});
+			const existing = datasetRegistry.get(id);
+			if (!existing || deletingDatasets.has(id)) {
+				return adminJson({ error: "Dataset not found" }, 404);
 			}
+			deletingDatasets.add(id);
+			datasetRegistry.delete(id);
 
-			const text = await resp.text();
-			return new Response(JSON.stringify({ success: false, error: text }), {
-				status: 500,
-				headers: { "Content-Type": "application/json" }
-			});
+			try {
+				const namespace = publicStagingNamespace(env.DGIDB_DATA_DO);
+				const stub = namespace.getByName(id);
+				const resp = await stub.fetch("http://do/delete", { method: "DELETE" });
+				if (resp.ok) {
+					return adminJson({ success: true }, 200);
+				}
+
+				datasetRegistry.set(id, existing);
+				const text = await resp.text();
+				return adminJson({ success: false, error: text }, 500);
+			} catch (err) {
+				datasetRegistry.set(id, existing);
+				const text = err instanceof Error ? err.message : String(err);
+				return adminJson({ success: false, error: text }, 500);
+			} finally {
+				deletingDatasets.delete(id);
+			}
 		}
 
 		return new Response(

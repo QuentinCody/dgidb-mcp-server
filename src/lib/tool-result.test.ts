@@ -1,8 +1,9 @@
 import {beforeEach, expect, it, vi} from "vitest";
+import {datasetRegistry} from "./datasets";
 import {dgidbResponse} from "./tool-result";
 const stage = vi.hoisted(() => vi.fn());
 vi.mock("@bio-mcp/shared/staging/utils", () => ({shouldStage: (bytes: number) => bytes > 30 * 1024, stageToDoAndRespond: stage}));
-beforeEach(() => { stage.mockReset().mockResolvedValue({dataAccessId: "fixture", _staging: {data_access_id: "fixture", tables_created: ["payloads"], total_rows: 1}}); });
+beforeEach(() => { datasetRegistry.clear(); stage.mockReset().mockResolvedValue({dataAccessId: "fixture", tablesCreated: ["payloads"], totalRows: 1, _staging: {data_access_id: "fixture", tables_created: ["payloads"], total_rows: 1}}); });
 const response = (text: string, failed = false) => ({content: [{type: "text" as const, text}], structuredContent: {success: !failed, data: {text}, _meta: {citation: {result_hash: "original"}}}});
 it("preserves small complete responses and makes structured failures explicit", async () => {
   const small = response("small");
@@ -20,6 +21,7 @@ it.each([false, true])("stages the whole multibyte response with error status %s
   expect(result.structuredContent).toEqual({success: !failed, staged: true, data: undefined, data_access_id: "fixture",
     _staging: {data_access_id: "fixture", tables_created: ["payloads"], total_rows: 1}, _meta: original.structuredContent._meta});
   expect(result.isError === true).toBe(failed);
+  expect(datasetRegistry.get("fixture")).toMatchObject({table_count: 1, total_rows: 1});
   expect(new TextEncoder().encode(JSON.stringify(result)).byteLength).toBeLessThan(30000);
 });
 it("returns a bounded error if execution or staging fails", async () => {
